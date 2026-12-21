@@ -1,0 +1,16 @@
+---
+name: "Music Versions"
+guid: "7d0c5c8e-3b0f-4e43-9f43-5a1f6c0b7e21"
+version: "0.1.0.0"
+targetAbi: "12.4.0.0"
+framework: "net10.0"
+overview: "Shows each user the best copy of every song"
+description: >
+  When an album holds several copies of a song in different formats or
+  bitrates, each user sees only the best copy for their preference.
+category: "General"
+owner: "vicomte"
+artifacts:
+- "Jellyfin.Plugin.MusicVersions.dll"
+changelog: >
+  First version

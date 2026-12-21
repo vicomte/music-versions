@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html>
+<head><title>Music Versions</title></head>
+<body>
+<div id="MusicVersionsPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-button,emby-select,emby-checkbox">
+  <div data-role="content">
+    <div class="content-primary">
+      <form id="mvForm">
+        <h2>Music Versions</h2>
+        <p>When a song has several copies in one album, each user sees only the best one for their preference. A song with one copy is always shown.</p>
+        <label class="emby-checkbox-label">
+          <input id="mvEnabled" type="checkbox" is="emby-checkbox" /><span>Enabled</span>
+        </label>
+        <h3>Music libraries</h3>
+        <div id="mvLibraries"></div>
+        <h3>Users</h3>
+        <div id="mvUsers"></div>
+        <button is="emby-button" type="button" id="mvPreview" class="raised block"><span>Preview without changing anything</span></button>
+        <button is="emby-button" type="submit" class="raised button-submit block"><span>Save and apply</span></button>
+        <button is="emby-button" type="button" id="mvRemove" class="raised block"><span>Turn off and remove everything</span></button>
+        <p>Use "Turn off and remove everything" before uninstalling, or hidden copies will stay hidden.</p>
+      </form>
+      <div id="mvResult" role="status"></div>
+    </div>
+  </div>
+  <script>
+    // No template literals here: Jellyfin replaces dollar-brace text in plugin pages with translations.
+    (function () {
+      const pluginId = '7d0c5c8e-3b0f-4e43-9f43-5a1f6c0b7e21';
+      const page = document.querySelector('#MusicVersionsPage');
+      const $ = id => page.querySelector('#' + id);
+      const key = id => id.replace(/-/g, '').toLowerCase();
+      const layouts = [
+        ['OneFolderPerAlbum', 'One folder per album: compare copies within each album'],
+        ['SeparateFolders', 'Separate folders per version (not available yet)', true],
+        ['Off', 'Off: show every copy']
+      ];
+      const profiles = [
+        ['None', 'Show every copy'],
+        ['BestQuality', 'Best quality: lossless first, then highest bitrate'],
+        ['SmallestFiles', 'Smallest files']
+      ];
+      let users = {};
+
+      function addRow(parent, id, name, options, value) {
+        const box = document.createElement('div');
+        box.className = 'selectContainer';
+        const label = document.createElement('label');
+        label.className = 'selectLabel';
+        label.textContent = name;
+        label.htmlFor = 'mv' + id;
+        const select = document.createElement('select');
+        select.className = 'emby-select-withcolor emby-select';
+        select.id = 'mv' + id;
+        select.dataset.id = id;
+        for (const [optionValue, text, disabled] of options) {
+          const option = new Option(text, optionValue);
+          option.disabled = !!disabled;
+          select.add(option);
+        }
+        select.value = value;
+        box.append(label, select);
+        parent.append(box);
+      }
+
+      function show(...lines) {
+        $('mvResult').replaceChildren(...lines.map(([tag, text]) => {
+          const element = document.createElement(tag);
+          element.textContent = text;
+          return element;
+        }));
+      }
+
+      const post = (path, body) => ApiClient.ajax({
+        type: 'POST',
+        url: ApiClient.getUrl('MusicVersions/' + path),
+        data: body ? JSON.stringify(body) : undefined,
+        contentType: 'application/json',
+        dataType: 'json'
+      });
+
+      const read = (id, idName, valueName) => [...$(id).querySelectorAll('select')]
+        .map(select => ({ [idName]: select.dataset.id, [valueName]: select.value }));
+
+      const settings = () => ({
+        Enabled: $('mvEnabled').checked,
+        Libraries: read('mvLibraries', 'LibraryId', 'Layout'),
+        Users: read('mvUsers', 'UserId', 'Profile')
+      });
+
+      async function run(action) {
+        Dashboard.showLoadingMsg();
+        try {
+          await action();
+        } catch (error) {
+          console.error(error);
+          show(['p', 'That did not work. Check the server log for details.']);
+        } finally {
+          Dashboard.hideLoadingMsg();
+        }
+      }
+
+      const load = () => run(async () => {
+        const [config, folders, userList] = await Promise.all([
+          ApiClient.getPluginConfiguration(pluginId), ApiClient.getVirtualFolders(), ApiClient.getUsers()
+        ]);
+        $('mvEnabled').checked = config.Enabled;
+        $('mvLibraries').replaceChildren();
+        $('mvUsers').replaceChildren();
+        for (const folder of folders.filter(f => f.CollectionType === 'music')) {
+          const saved = config.Libraries.find(l => key(l.LibraryId) === key(folder.ItemId));
+          addRow($('mvLibraries'), folder.ItemId, folder.Name, layouts, saved ? saved.Layout : 'OneFolderPerAlbum');
+        }
+        users = {};
+        for (const user of userList) {
+          users[key(user.Id)] = user.Name;
+          const saved = config.Users.find(u => key(u.UserId) === key(user.Id));
+          addRow($('mvUsers'), user.Id, user.Name, profiles, saved ? saved.Profile : 'None');
+        }
+      });
+
+      const summary = r => ['p', r.Hidden + ' copies hidden across all users. ' + r.TracksChanged + ' tracks and ' + r.UsersChanged + ' users updated.'];
+
+      page.addEventListener('pageshow', () => { show(); load(); });
+
+      $('mvPreview').addEventListener('click', () => run(async () => {
+        const result = await post('Preview', settings());
+        const lines = [['h3', 'Preview: nothing has been changed']];
+        if (!result.length) {
+          lines.push(['p', 'Nothing would be hidden.']);
+        }
+        for (const user of result) {
+          lines.push(['h4', users[key(user.UserId)] + ': ' + user.Total + ' hidden']);
+          for (const row of user.Rows) {
+            lines.push(['div', 'Hide ' + row.Hidden + ' (shows ' + row.Shown + ')']);
+          }
+          if (user.Total > user.Rows.length) {
+            lines.push(['p', 'Showing the first ' + user.Rows.length + '.']);
+          }
+        }
+        show(...lines);
+      }));
+
+      $('mvForm').addEventListener('submit', event => {
+        event.preventDefault();
+        run(async () => {
+          const config = Object.assign(await ApiClient.getPluginConfiguration(pluginId), settings());
+          await ApiClient.updatePluginConfiguration(pluginId, config);
+          show(summary(await post('Apply')));
+        });
+      });
+
+      $('mvRemove').addEventListener('click', () => run(async () => {
+        const result = await post('Remove');
+        await load();
+        show(['p', 'The plugin is off and everything it added has been removed.'], summary(result));
+      }));
+    })();
+  </script>
+</div>
+</body>
+</html>
